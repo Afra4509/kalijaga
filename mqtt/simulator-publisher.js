@@ -20,14 +20,27 @@ const fs = require('fs');
 const path = require('path');
 const mqtt = require('mqtt');
 
+const envPath = path.resolve(__dirname, '../.env');
+if (fs.existsSync(envPath)) {
+  for (const ln of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
+    const m = ln.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$/);
+    if (m && !(m[1] in process.env)) process.env[m[1]] = m[2].replace(/^['"]|['"]$/g, '');
+  }
+}
+
 const args = process.argv.slice(2);
 const opt = (name, def) => { const i = args.indexOf('--' + name); return i >= 0 && args[i + 1] && !args[i + 1].startsWith('--') ? args[i + 1] : def; };
 const flag = (name) => args.includes('--' + name);
 
+const DEFAULT_BROKER = process.env.MQTT_HOST
+  ? `mqtts://${process.env.MQTT_HOST}:${process.env.MQTT_TLS_PORT || 8883}`
+  : 'mqtt://127.0.0.1:1883';
 const FILE = path.resolve(__dirname, opt('file', '../data/jagakali_demo_video_5detik.csv'));
 const SPEED = Math.max(0.1, Number(opt('speed', '1')));
-const BROKER = opt('broker', 'mqtt://127.0.0.1:1883');
-const PREFIX = opt('prefix', 'jagakali');
+const BROKER = opt('broker', DEFAULT_BROKER);
+const PREFIX = opt('prefix', process.env.MQTT_PREFIX || 'kalisentinel');
+const USERNAME = opt('username', process.env.MQTT_USERNAME || '');
+const PASSWORD = opt('password', process.env.MQTT_PASSWORD || '');
 const KEEP_TIME = flag('keep-time');
 const LOOP = flag('loop');
 const PARAMS = ['ph', 'temperature_c', 'turbidity_ntu', 'tds_ppm_est', 'water_level_cm'];
@@ -46,7 +59,10 @@ if (!rows.length) { console.error('CSV kosong atau kolom timestamp tidak terbaca
 // Waktu WIB dalam format ISO, contoh 2026-12-01T10:15:00+07:00
 const isoWIB = (ms) => new Date(ms + 7 * 3600e3).toISOString().slice(0, 19) + '+07:00';
 
-const client = mqtt.connect(BROKER, { clientId: 'ks-sim-' + Math.random().toString(16).slice(2, 8), reconnectPeriod: 3000 });
+const mqttOpts = { clientId: 'ks-sim-' + Math.random().toString(16).slice(2, 8), reconnectPeriod: 3000 };
+if (USERNAME) mqttOpts.username = USERNAME;
+if (PASSWORD) mqttOpts.password = PASSWORD;
+const client = mqtt.connect(BROKER, mqttOpts);
 client.on('error', (e) => console.error('MQTT galat:', e.message));
 client.on('connect', () => {
   console.log(`terhubung ke ${BROKER}. Memutar ${rows.length} baris dari ${path.basename(FILE)} pada ${SPEED}x.`);

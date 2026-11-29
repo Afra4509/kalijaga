@@ -4,7 +4,11 @@
   "functions": {
     "api/live.js": {
       "maxDuration": 60,
-      "includeFiles": "emqxsl-ca.crt"
+      "includeFiles": "{emqxsl-ca.crt,lib/**}"
+    },
+    "api/analyze.js": {
+      "maxDuration": 30,
+      "includeFiles": "lib/**"
     }
   }
 }

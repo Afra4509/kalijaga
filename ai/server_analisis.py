@@ -4,16 +4,18 @@ Server Python Jagakali: subscribe data node lewat MQTT, hitung skor Isolation Fo
 dan pola Random Forest, lalu publish ke topik jagakali/analisis (format sesuai brief).
 
 Mode:
-  python server_analisis.py                       # jalan sungguhan, butuh: pip install paho-mqtt
+  python server_analisis.py                       # jalan sungguhan ke EMQX Cloud (.env), butuh: pip install paho-mqtt
   python server_analisis.py --replay data.csv     # uji offline tanpa broker: putar ulang CSV, cetak hasil
-  python server_analisis.py --broker 127.0.0.1 --port 1883
+  python server_analisis.py --broker h2117224.ala.us-east-1.emqxsl.com --port 8883 --prefix kalisentinel
 
 Model dibaca dari folder models/ (hasil train_model.py).
 """
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
+import os
 import sys
 import time
 from collections import deque
@@ -23,7 +25,8 @@ import joblib
 import numpy as np
 import pandas as pd
 
-from jagakali_core import PARAMS, build_features, decide_status, score_from_raw, to_grid
+from export_runtime_model import build_features_with_prior, compute_dataset_baseline
+from jagakali_core import PARAMS, decide_status, score_from_raw, to_grid
 
 HERE = Path(__file__).resolve().parent
 CFG = json.loads((HERE / "models" / "model_config.json").read_text())
@@ -31,6 +34,27 @@ ISO = joblib.load(HERE / "models" / "isolation_forest.joblib")
 RF = joblib.load(HERE / "models" / "pattern_rf.joblib")
 STEP = CFG["step_s"]                  # analisis selalu di grid 60 detik
 KEEP = pd.Timedelta(hours=4)          # panjang buffer per node
+
+
+def _load_baseline() -> dict:
+    rt = HERE.parent / "vercel-app" / "lib" / "model_runtime.json.gz"
+    if rt.is_file():
+        return json.loads(gzip.decompress(rt.read_bytes()).decode("utf-8"))["dataset_baseline"]
+    return compute_dataset_baseline()
+
+
+BASELINE = _load_baseline()
+
+
+def _load_env(path: Path) -> None:
+    if not path.is_file():
+        return
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        os.environ.setdefault(k.strip(), v.strip().strip("'\""))
 
 
 class Analyzer:
@@ -67,16 +91,16 @@ class Analyzer:
         return self.analyze()
 
     def analyze(self) -> dict | None:
-        if len(self.buf["HULU"]) < 5 or len(self.buf["HILIR"]) < 5:
+        if len(self.buf["HULU"]) < 1 or len(self.buf["HILIR"]) < 1:
             return None
         hu = to_grid(pd.DataFrame(self.buf["HULU"]), STEP)
         hi = to_grid(pd.DataFrame(self.buf["HILIR"]), STEP)
         try:
-            f = build_features(hu, hi, STEP, CFG["rules"])
+            f = build_features_with_prior(hu, hi, STEP, CFG["rules"], BASELINE)
         except Exception:
             return None
         if f.empty:
-            return None          # masa pemanasan (butuh ~45 menit data); website memakai aturan cadangan
+            return None
         r = f.iloc[-1]
         x_if = r[CFG["if_features"]].values.astype(float).reshape(1, -1)
         x_rf = r[CFG["rf_features"]].values.astype(float).reshape(1, -1)
@@ -113,7 +137,7 @@ def replay(path: str):
     print(f"selesai dalam {time.time() - t0:.1f} detik")
 
 
-def run(broker: str, port: int, prefix: str):
+def run(broker: str, port: int, prefix: str, username: str = "", password: str = "", use_tls: bool | None = None):
     try:
         import paho.mqtt.client as mqtt
     except ImportError:
@@ -124,9 +148,17 @@ def run(broker: str, port: int, prefix: str):
     except AttributeError:  # paho-mqtt 1.x
         client = mqtt.Client(client_id=f"ks-analisis-{int(time.time())}")
 
-    def on_connect(c, *_):
+    if (port in (8883, 8884)) if use_tls is None else use_tls:
+        client.tls_set()
+    if username:
+        client.username_pw_set(username, password)
+
+    def on_connect(c, _u, _f, rc, *_):
+        if getattr(rc, "is_failure", False) or (isinstance(rc, int) and rc != 0):
+            print(f"koneksi ke {broker}:{port} ditolak ({rc})")
+            return
         c.subscribe([(f"{prefix}/node/HULU", 1), (f"{prefix}/node/HILIR", 1)])
-        print(f"terhubung ke {broker}:{port}, menunggu data ...")
+        print(f"terhubung ke {broker}:{port} (prefix {prefix}), menunggu data ...")
 
     def on_message(c, _u, m):
         try:
@@ -145,10 +177,14 @@ def run(broker: str, port: int, prefix: str):
 
 
 if __name__ == "__main__":
+    _load_env(HERE.parent / ".env")
     ap = argparse.ArgumentParser()
-    ap.add_argument("--broker", default="127.0.0.1")
-    ap.add_argument("--port", type=int, default=1883)
-    ap.add_argument("--prefix", default="jagakali")
+    ap.add_argument("--broker", default=os.environ.get("MQTT_HOST", "h2117224.ala.us-east-1.emqxsl.com"))
+    ap.add_argument("--port", type=int, default=int(os.environ.get("MQTT_TLS_PORT", "8883")))
+    ap.add_argument("--prefix", default=os.environ.get("MQTT_PREFIX", "kalisentinel"))
+    ap.add_argument("--username", default=os.environ.get("MQTT_USERNAME", ""))
+    ap.add_argument("--password", default=os.environ.get("MQTT_PASSWORD", ""))
+    ap.add_argument("--no-tls", action="store_true")
     ap.add_argument("--replay", help="putar ulang CSV tanpa broker")
     a = ap.parse_args()
-    replay(a.replay) if a.replay else run(a.broker, a.port, a.prefix)
+    replay(a.replay) if a.replay else run(a.broker, a.port, a.prefix, a.username, a.password, False if a.no_tls else None)

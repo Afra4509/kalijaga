@@ -420,6 +420,7 @@ html.js.ready #tide:not(.on){display:none}
 <div class="toasts" id="toasts" aria-live="polite"></div>
 
 <script src="tide.js"></script>
+<script src="jagakali_analyzer.js"></script>
 <script>
 {
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
@@ -432,10 +433,11 @@ const P=[
  {k:'tds_ppm_est',n:'TDS',l:'TDS',s:'TDS',u:'ppm',d:0,dd:0,floor:8,sig:[150,400]},
  {k:'water_level_cm',n:'Tinggi air',l:'tinggi air',s:'Tinggi air',u:'cm',d:1,dd:1,floor:.4,sig:[5,15]}];
 const PK=Object.fromEntries(P.map(p=>[p.k,p]));
-const DEF={phMin:6,phMax:9,tds:1000,dTemp:3,tau:12,sd:3,offMul:3,theta:.55,interval:60,broker:'wss://mqtt.jagakali.my.id/mqtt',prefix:'jagakali'};
+const DEF={phMin:6,phMax:9,tds:1000,dTemp:3,tau:12,sd:3,offMul:3,theta:.795,interval:60,broker:'wss://h2117224.ala.us-east-1.emqxsl.com:8084/mqtt',mqttUser:'ks-web',mqttPass:'KS-Web-Sub!2026',prefix:'kalisentinel'};
 const cfg={...DEF};
 try{Object.assign(cfg,JSON.parse(localStorage.getItem('jagakali-cfg')||'{}'))}catch(e){}
-if(cfg.broker==='wss://broker.hivemq.com:8884/mqtt')cfg.broker=DEF.broker;
+if(cfg.broker==='wss://broker.hivemq.com:8884/mqtt'||cfg.broker==='wss://mqtt.jagakali.my.id/mqtt')cfg.broker=DEF.broker;
+if(cfg.theta===.55)cfg.theta=DEF.theta;
 const saveCfg=()=>{try{localStorage.setItem('jagakali-cfg',JSON.stringify(cfg))}catch(e){}};
 
 /* format */
@@ -477,140 +479,129 @@ const ico=(s,c='')=>`<svg viewBox="0 0 24 24" class="${c}" aria-hidden="true">${
 const badge=s=>`<span class="badge s-${s}">${ico(s)}${LBL[s]||s}</span>`;
 
 /* store */
-const mk=()=>({data:{HULU:[],HILIR:[]},log:[],seq:0,an:null,anAt:0,score:[],ev:null,evLast:0,last:{status:'MENUNGGU',since:0},rssi:{HULU:null,HILIR:null},recv:{HULU:0,HILIR:0},cur:null,notif:{}});
+const mk=()=>({data:{HULU:[],HILIR:[]},log:[],seq:0,an:null,anAt:0,anTimeline:[],score:[],ev:null,evLast:0,last:{status:'MENUNGGU',since:0},rssi:{HULU:null,HILIR:null},recv:{HULU:0,HILIR:0},cur:null,notif:{}});
 const ST={DEMO:mk(),LIVE:mk()};
 let mode='DEMO',S=ST.DEMO,view='dashboard',editing=null,mapSel=null;
-const sim={t:Date.now(),speed:10,fx:[],csv:null,csvI:0,csvInt:0,done:false,timer:0};
+const sim={t:Date.now(),speed:10,scen:'normal',csv:null,csvI:0,csvInt:5000,done:false,timer:0};
 const intervalMs=()=>mode==='DEMO'?(sim.csvInt||5000):cfg.interval*1000;
 const lb=(a,t)=>{let l=0,h=a.length;while(l<h){const m=(l+h)>>1;if(a[m].t<t)l=m+1;else h=m}return l};
 const at=(a,t)=>{const i=lb(a,t+1)-1;return i>=0?a[i]:null};
 const range=(a,t0,t1)=>a.slice(lb(a,t0),lb(a,t1+1));
 function push(st,node,r){const a=st.data[node];if(!a.length||a[a.length-1].t<r.t)a.push(r);else{const i=lb(a,r.t);if(a[i]&&a[i].t===r.t)a[i]=r;else a.splice(i,0,r)}if(a.length>70000)a.splice(0,a.length-70000)}
 
-/* simulator */
-let seed=11;const rnd=()=>(seed=seed*16807%2147483647)/2147483647;
-const gauss=()=>{let u=0;for(let i=0;i<4;i++)u+=rnd();return (u-2)*1.73};
-/* dikalibrasi ke data terbitan Kali Surabaya (lihat docs/SUMBER_DATA.md) */
-const BASE={HULU:{ph:7.45,temperature_c:29.6,turbidity_ntu:22,tds_ppm_est:275,water_level_cm:85},HILIR:{ph:7.37,temperature_c:29.85,turbidity_ntu:25,tds_ppm_est:293,water_level_cm:83.8}};
-const NOISE={ph:.02,temperature_c:.04,turbidity_ntu:.8,tds_ppm_est:2,water_level_cm:.3};
+/* baseline dataset Kali Surabaya + loader model terlatih (tanpa prediksi buatan browser) */
+const BASE={HULU:{ph:7.488,temperature_c:29.788,turbidity_ntu:24.137,tds_ppm_est:275.061,water_level_cm:85.902},HILIR:{ph:7.409,temperature_c:30.02,turbidity_ntu:27.313,tds_ppm_est:293.034,water_level_cm:84.695}};
+const BASE_SD={HULU:{ph:.114,temperature_c:.709,turbidity_ntu:6.109,tds_ppm_est:9.421,water_level_cm:3.368},HILIR:{ph:.116,temperature_c:.723,turbidity_ntu:6.825,tds_ppm_est:9.958,water_level_cm:3.453}};
 const DSCALE={ph:.1,temperature_c:.3,turbidity_ntu:15,tds_ppm_est:20,water_level_cm:2};
-const ramp=(x,dur)=>x<=0?0:x>=dur?1:(1-Math.cos(Math.PI*x/dur))/2;
-function gen(node,t,fx){
- const w=wib(t),hr=w.h+w.mi/60,r={node_id:node,t};
- for(const p of P)r[p.k]=BASE[node][p.k]+NOISE[p.k]*gauss();
- const di=Math.sin((hr-9)/24*2*Math.PI);r.temperature_c+=.9*di;r.ph+=.12*di;
- for(const f of fx){const x=t-f.t0;
-  if(f.type==='hujan'){let q=ramp(x-(node==='HILIR'?MIN:0),4*MIN);if(f.dec)q*=1-ramp(x-f.dec,90*MIN);r.turbidity_ntu+=240*q;r.water_level_cm+=24*q;r.tds_ppm_est-=33*q;r.temperature_c-=.6*q;r.ph-=.12*q}
-  if(f.type==='buang'&&node==='HILIR'){r.tds_ppm_est+=620*ramp(x,5*MIN);r.turbidity_ntu+=170*ramp(x-90e3,5*MIN);r.ph-=1.7*ramp(x-150e3,4*MIN);r.temperature_c+=.6*ramp(x,5*MIN)}
-  if(f.type==='rusak'&&node==='HILIR'&&x>=0)r.ph=f.v;
- }
- r.tds_ppm_est=Math.min(1000,Math.max(0,r.tds_ppm_est));r.turbidity_ntu=Math.max(0,r.turbidity_ntu);
- for(const p of P)r[p.k]=+r[p.k].toFixed(p.dd);
- return r;
+const demoCache={rows:null,analisis:null,loading:null};
+let rtAnalyzer=null,rtLoading=null;
+async function ensureDemoDataset(){
+ if(demoCache.rows&&demoCache.analisis)return demoCache;
+ if(demoCache.loading)return demoCache.loading;
+ demoCache.loading=(async()=>{
+  const [rc,ra]=await Promise.all([fetch('jagakali_demo_video_5detik.csv'),fetch('demo_analisis.json')]);
+  if(!rc.ok||!ra.ok)throw new Error('Dataset demo tidak ditemukan');
+  demoCache.rows=parseCSV(await rc.text());
+  demoCache.analisis=await ra.json();
+  return demoCache;
+ })();
+ try{return await demoCache.loading}finally{demoCache.loading=null}
 }
-function prefill(){
- const st=ST.DEMO,T=sim.t;seed=11;st.data={HULU:[],HILIR:[]};
- const w=wib(T);let r0=T-((w.h*60+w.mi)*MIN+w.s*1000)+(7*60+10)*MIN;if(r0>T-4*60*MIN)r0-=24*60*MIN;
- const hf=[{type:'hujan',t0:r0-3*MIN,dec:40*MIN}];
- for(let t=T-7*1440*MIN;t<T-32*MIN;t+=2*MIN)for(const n of NODES)st.data[n].push(gen(n,t,hf));
- for(let t=T-32*MIN;t<=T;t+=5000)for(const n of NODES)st.data[n].push(gen(n,t,hf));
- if(!st.seeded){st.seeded=true;
-  const pk={},win=range(st.data.HILIR,r0,r0+70*MIN);
-  for(const k of ['turbidity_ntu','water_level_cm'])pk[k]={v:Math.max(...win.map(r=>r[k])),z:0};
-  st.log=[{id:++st.seq,t:r0,fam:'I',node:'Keduanya',status:'INFO',pattern:'Hujan/limpasan',params:['turbidity_ntu','water_level_cm'],peak:pk,rev:true,note:'hujan deras'}];
- }
- st.score=[];for(let t=T-60*MIN;t<=T;t+=MIN)st.score.push({t,s:evaluate(st,t).s});
- st.ev=null;st.last={status:'AMAN',since:T-60*MIN};st.cur=null;
+async function ensureModel(){
+ if(rtAnalyzer)return rtAnalyzer;
+ if(rtLoading)return rtLoading;
+ rtLoading=(async()=>{
+  if(!window.JagakaliAnalyzer||typeof DecompressionStream==='undefined')return null;
+  const r=await fetch('model_runtime.json.gz');
+  if(!r.ok)return null;
+  const ds=new DecompressionStream('gzip');
+  const text=await new Response(r.body.pipeThrough(ds)).text();
+  rtAnalyzer=window.JagakaliAnalyzer.createAnalyzer(JSON.parse(text));
+  return rtAnalyzer;
+ })();
+ try{return await rtLoading}finally{rtLoading=null}
 }
 
-/* logic */
-/* simpangan baku robust dari selisih berurutan: tidak membengkak saat jendela memuat lonjakan */
+/* inspeksi kesehatan sensor & fitur tampilan */
 function stats(a,t0,t1,k){const s=range(a,t0,t1).map(r=>r[k]).filter(isFinite);if(s.length<3)return null;const m=s.reduce((x,y)=>x+y,0)/s.length,d=[];for(let i=1;i<s.length;i++)d.push(Math.abs(s[i]-s[i-1]));d.sort((x,y)=>x-y);return {m,sd:d[d.length>>1]*1.4826/Math.SQRT2}}
-const zAt=(a,k,t,fl)=>{const r=at(a,t),s=stats(a,t-30*MIN,t-3*MIN,k);return r&&s&&isFinite(r[k])?(r[k]-s.m)/Math.max(s.sd,fl):0};
 function flatFor(a,k,t){let i=lb(a,t+1)-1;if(i<0)return 0;const v=a[i][k],t1=a[i].t;let t0=t1;while(i>0&&a[i-1][k]===v&&t1-a[i-1].t<6*60*MIN){i--;t0=a[i].t}return t1-t0}
-/* nilai terfilter: median 5 sampel terakhir, menahan lonjakan sesaat (gelembung, gangguan kabel) */
 function med5(a,t){const i=lb(a,t+1),s=a.slice(Math.max(0,i-5),i);if(!s.length)return null;const o={t:s[s.length-1].t};for(const p of P){const v=s.map(r=>r[p.k]).filter(isFinite).sort((x,y)=>x-y);o[p.k]=v.length?v[v.length>>1]:NaN}return o}
-/* puncak terisolasi: naik lalu langsung kembali; kenaikan bertahap tidak dihitung */
 function spikes(a,k,t,thr){const s=range(a,t-30*MIN,t);let n=0;for(let i=2;i<s.length;i++){const x=s[i-2][k],y=s[i-1][k],z=s[i][k];if((y-x>thr&&y-z>thr)||(x-y>thr&&z-y>thr))n++}return n}
 function health(st,node,t){
- const a=st.data[node],r=at(a,t),o={node,r,f:null,online:false,flags:[],soft:[],bad:new Set()};
+ const a=st.data[node],r=at(a,t),o={node,r,f:null,online:false,flags:[],soft:[],bad:new Set(),staticMode:false};
  if(!r)return o;
  o.f=med5(a,t);
  o.online=st===ST.LIVE?Date.now()-st.recv[node]<=cfg.offMul*cfg.interval*1000:t-r.t<=cfg.offMul*intervalMs();
+ const flatList=[];
  for(const p of P){const x=r[p.k];
   if(!isFinite(x)){o.flags.push(`Sensor ${p.n}: data kosong atau tidak valid`);o.bad.add(p.k);continue}
-  if((p.k==='ph'&&(x<0||x>14))||(p.k==='temperature_c'&&x<=-100)||(['turbidity_ntu','tds_ppm_est','water_level_cm'].includes(p.k)&&x<0)){o.flags.push(`Sensor error: ${p.n} ${fmt(x,p.d)} di luar rentang fisik`);o.bad.add(p.k);continue}
+  if((p.k==='ph'&&(x<0||x>14))||(p.k==='temperature_c'&&(x<=-100||x>55))||(['turbidity_ntu','tds_ppm_est','water_level_cm'].includes(p.k)&&x<0)){o.flags.push(`Sensor error: ${p.n} ${fmt(x,p.d)} di luar rentang wajar`);o.bad.add(p.k);continue}
   const sp=spikes(a,p.k,t,10*DSCALE[p.k]);
   if(sp>=3){o.flags.push(`Sensor ${p.n}: ${sp} lonjakan sesaat dalam 30 menit, cek gelembung udara atau kabel`);o.bad.add(p.k);continue}
   if(p.k==='tds_ppm_est'&&x>=1000)continue;
   const f=flatFor(a,p.k,t);
-  if(f>=15*MIN){o.flags.push(`Sensor ${p.n}: nilai datar ${Math.round(f/MIN)} menit, perlu dibersihkan/kalibrasi`);o.bad.add(p.k)}
+  if(f>=15*MIN)flatList.push({p,f});
   else if(f>=5*MIN)o.soft.push(`Sensor ${p.n}: nilai belum berubah ${Math.round(f/MIN)} menit`);
+ }
+ if(flatList.length>=3){
+  o.staticMode=true;
+  o.soft.push(`Mode uji statis: ${flatList.length} sensor bernilai tetap (deteksi AI tetap aktif)`);
+ }else{
+  for(const item of flatList){
+   o.flags.push(`Sensor ${item.p.n}: nilai datar ${Math.round(item.f/MIN)} menit, perlu dibersihkan/kalibrasi`);
+   o.bad.add(item.p.k);
+  }
  }
  return o;
 }
-/* Δ terhadap kebiasaannya: median Δ dua jam terakhir, dinormalkan dengan DSCALE */
-function dnOf(st,p,t,d){const v=[];for(let s=t-120*MIN;s<t-5*MIN;s+=2*MIN){const h=at(st.data.HILIR,s),u=at(st.data.HULU,s-cfg.tau*MIN);if(h&&u&&isFinite(h[p.k])&&isFinite(u[p.k])&&t-h.t<130*MIN)v.push(h[p.k]-u[p.k])}if(v.length<10)return 0;v.sort((x,y)=>x-y);return (d-v[v.length>>1])/DSCALE[p.k]}
 function evaluate(st,t){
- const k=cfg.sd,H=health(st,'HULU',t),L=health(st,'HILIR',t);
- const e={t,H,L,z:{},dn:{},dev:[],shared:[],A:[],N:0,s:0,theta:cfg.theta,tau:cfg.tau,status:'AMAN',delta:{},pattern:'',msg:'',src:'browser',node:'HILIR',params:[]};
- if(!H.r||!L.r){e.status='MENUNGGU';e.msg='Belum ada data dari '+lst(NODES.filter(n=>!(n==='HULU'?H:L).r).map(n=>'node '+n))+'.';return e}
+ const H=health(st,'HULU',t),L=health(st,'HILIR',t);
+ const e={t,H,L,z:{},dn:{},dev:[],shared:[],A:[],Aflag:0,N:0,s:NaN,theta:cfg.theta,tau:cfg.tau,status:'MENUNGGU',delta:{},pattern:'',msg:'Menunggu analisis model AI & dataset.',src:'pending',node:'HILIR',params:[]};
+ if(!H.r||!L.r){e.msg='Belum ada data dari '+lst(NODES.filter(n=>!(n==='HULU'?H:L).r).map(n=>'node '+n))+'.';return e}
  const hu=med5(st.data.HULU,t-cfg.tau*MIN)||H.f,hf=L.f,uf=H.f;
- for(const p of P)e.delta[p.k]=hf[p.k]-hu[p.k];
- let base=0,bn=0;const upIn=(p,sg)=>{if(H.bad.has(p.k)||!sg)return false;for(let dt=0;dt<=(cfg.tau+2)*MIN;dt+=MIN){const z=zAt(st.data.HULU,p.k,t-dt,p.floor);if(Math.abs(z)>k&&Math.sign(z)===sg)return true}return false};
  for(const p of P){
+  e.delta[p.k]=hf[p.k]-hu[p.k];
   const sh=stats(st.data.HILIR,t-30*MIN,t-3*MIN,p.k),su=stats(st.data.HULU,t-30*MIN,t-3*MIN,p.k);
-  const zh=sh&&isFinite(hf[p.k])?(hf[p.k]-sh.m)/Math.max(sh.sd,p.floor):0,zu=su&&isFinite(uf[p.k])?(uf[p.k]-su.m)/Math.max(su.sd,p.floor):0;
-  const dn=isFinite(e.delta[p.k])?dnOf(st,p,t,e.delta[p.k]):0;
-  e.z[p.k]={h:zh,u:zu,bh:sh?sh.m:null,bu:su?su.m:null};e.dn[p.k]=dn;
-  /* sensor bermasalah di salah satu node: selisih tidak bermakna, parameter ini dilewati */
-  if(L.bad.has(p.k)||H.bad.has(p.k))continue;
-  /* menyimpang = lonjakan khusus HILIR dan Δ tidak biasa, atau Δ sangat tidak biasa yang tidak datang dari hulu.
-     Syarat Δ mencegah alarm saat nilai kembali normal setelah kejadian. */
-  const big=Math.abs(zh)>k,upZ=big&&upIn(p,Math.sign(zh));
-  if(upZ)e.shared.push(p.k);
-  else if((big&&Math.abs(dn)>2)||(Math.abs(dn)>6&&!upIn(p,Math.sign(dn))))e.dev.push(p.k);
-  if(!upZ){base+=Math.min(Math.abs(zh),3)/3;bn++}
+  const bh=sh?sh.m:BASE.HILIR[p.k],bu=su?su.m:BASE.HULU[p.k];
+  const sdh=sh?Math.max(sh.sd,p.floor):BASE_SD.HILIR[p.k],sdu=su?Math.max(su.sd,p.floor):BASE_SD.HULU[p.k];
+  e.z[p.k]={h:isFinite(hf[p.k])?(hf[p.k]-bh)/sdh:0,u:isFinite(uf[p.k])?(uf[p.k]-bu)/sdu:0,bh,bu};
  }
- const rain=e.shared.includes('turbidity_ntu')&&e.shared.includes('water_level_cm')&&e.z.turbidity_ntu.h>0&&e.z.water_level_cm.h>0;
- /* saat pola hujan aktif, kekeruhan/tinggi air HILIR yang naik dianggap bagian dari hujan */
- if(rain&&e.dev.every(x=>x==='turbidity_ntu'||x==='water_level_cm'))e.dev=[];
- e.N=e.dev.length;
- const ex=e.dev.reduce((a,kk)=>a+Math.max(Math.abs(e.z[kk].h)-1.5,Math.abs(e.dn[kk])/2-1.5,0),0);
- e.s=1-(1-.22*base/Math.max(bn,1))*Math.exp(-ex/8);
- for(const [n,h] of [['HULU',H],['HILIR',L]])if(!h.bad.has('ph')&&(h.f.ph<cfg.phMin||h.f.ph>cfg.phMax))e.A.push({node:n,k:'ph',m:`pH ${n} ${fmt(h.f.ph,1)} di luar ${fmt(cfg.phMin,1)}–${fmt(cfg.phMax,1)}`});
- if(!L.bad.has('tds_ppm_est')&&hf.tds_ppm_est>=cfg.tds)e.A.push({node:'HILIR',k:'tds_ppm_est',m:`TDS HILIR mencapai ${vtxt(PK.tds_ppm_est,hf.tds_ppm_est)} ppm`});
- if(!L.bad.has('temperature_c')&&!H.bad.has('temperature_c')&&e.delta.temperature_c>cfg.dTemp&&e.delta.temperature_c<20)e.A.push({node:'HILIR',k:'temperature_c',m:`suhu HILIR ${sgn(e.delta.temperature_c,1)} °C dari HULU`});
- const names=e.dev.map(x=>PK[x].l),insp=' Prioritas inspeksi: segmen antara Node HULU dan HILIR.';
- if(e.A.length||e.N>=2){
-  e.status='BAHAYA';e.node=e.A.length&&!e.N&&e.A.every(a=>a.node==='HULU')?'HULU':'HILIR';
-  if(e.N>=2){e.pattern='Anomali multiparameter hilir';e.msg=`${cap(lst(names))} berubah bersamaan hanya di HILIR.`+(e.A.length?` Ambang acuan terlampaui: ${e.A.map(a=>a.m).join('; ')}.`:'')}
-  else{e.pattern='Ambang acuan terlampaui';e.msg=`${cap(e.A.map(a=>a.m).join('; '))}.`}
-  e.msg+=e.node==='HILIR'?insp:' Indikasi berasal dari hulu Node HULU.';
- }else if(e.N===1||(e.s>e.theta&&!rain)){
-  e.status='WASPADA';
-  if(e.N===1){e.pattern='Perubahan tunggal di hilir';e.msg=`${cap(names[0])} HILIR menyimpang lebih dari ${fmt(k,0)} simpangan baku dari rata-rata 30 menit terakhirnya, sementara HULU stabil. Pantau perkembangan.`}
-  else{e.pattern='Skor anomali di atas ambang';e.msg='Kombinasi perubahan kecil di HILIR membuat skor anomali melewati ambang. Pantau perkembangan.'}
- }else if(rain){e.status='INFO';e.node='Keduanya';e.pattern='Hujan/limpasan';e.msg='Kekeruhan dan tinggi air naik di kedua node. Pola ini mengarah ke hujan atau limpasan, bukan dugaan pembuangan.'}
- else{e.msg='Tidak ada penyimpangan pada lima parameter. HULU dan HILIR bergerak seiring.'+(H.flags.length||L.flags.length?' Ada sensor yang perlu perawatan.':'')}
- e.params=e.status==='INFO'?e.shared.slice():[...new Set([...e.dev,...e.A.map(a=>a.k)])];
  return e;
 }
 const evalT=()=>{if(mode==='DEMO')return sim.t;const a=S.data.HULU,b=S.data.HILIR;return Math.max(a.length?a[a.length-1].t:0,b.length?b[b.length-1].t:0)||Date.now()};
 const patName=s=>{s=String(s).replace(/_/g,' ');return s.charAt(0).toUpperCase()+s.slice(1)};
+function applyAnalysis(e,a,srcLabel){
+ if(!a)return e;
+ const st=String(a.status||'').toUpperCase();
+ e.src=srcLabel;
+ if(st.startsWith('INFO'))e.status='INFO';else if(['AMAN','WASPADA','BAHAYA'].includes(st))e.status=st;
+ if(isFinite(+a.anomaly_score))e.s=+a.anomaly_score;
+ if(a.threshold!=null&&isFinite(+a.threshold))e.theta=+a.threshold;
+ if(a.delta&&typeof a.delta==='object')for(const p of P){const v=+a.delta[p.k];if(a.delta[p.k]!=null&&isFinite(v))e.delta[p.k]=v}
+ if(a.tau_min!=null&&isFinite(+a.tau_min))e.tau=+a.tau_min;
+ if(a.N_t!=null&&isFinite(+a.N_t))e.N=+a.N_t;
+ e.Aflag=a.A_t?1:0;
+ if(a.pattern)e.pattern=patName(a.pattern);
+ if(a.message)e.msg=String(a.message);
+ if(Array.isArray(a.params))e.params=a.params.slice();
+ if(a.sensor_health&&typeof a.sensor_health==='object'){
+  for(const n of NODES){
+   const v=a.sensor_health[n],h=n==='HULU'?e.H:e.L;
+   if(v&&v!=='ok'&&!String(v).startsWith('mode uji statis'))if(!h.flags.some(f=>f.includes(v)))h.flags.push('Model AI: '+String(v));
+  }
+ }
+ if(e.status==='INFO')e.node='Keduanya';
+ if(!e.params.length&&(e.status==='WASPADA'||e.status==='BAHAYA'||e.status==='INFO'))e.params=P.filter(p=>Math.abs(e.delta[p.k])>=p.sig[0]).map(p=>p.k);
+ return e;
+}
 function current(){
- const e=evaluate(S,evalT());
- if(mode==='LIVE'&&S.an&&Date.now()-S.anAt<=cfg.offMul*cfg.interval*1000){
-  const a=S.an,st=String(a.status||'').toUpperCase();e.src='server';
-  if(st.startsWith('INFO'))e.status='INFO';else if(['AMAN','WASPADA','BAHAYA'].includes(st))e.status=st;
-  if(isFinite(+a.anomaly_score))e.s=+a.anomaly_score;if(a.threshold!=null&&isFinite(+a.threshold))e.theta=+a.threshold;
-  if(a.delta&&typeof a.delta==='object')for(const p of P){const v=+a.delta[p.k];if(a.delta[p.k]!=null&&isFinite(v))e.delta[p.k]=v}
-  if(a.tau_min!=null&&isFinite(+a.tau_min))e.tau=+a.tau_min;
-  if(a.N_t!=null&&isFinite(+a.N_t))e.N=+a.N_t;
-  if(a.pattern)e.pattern=patName(a.pattern);if(a.message)e.msg=String(a.message);
-  if(a.sensor_health&&typeof a.sensor_health==='object')for(const n of NODES){const v=a.sensor_health[n];if(v&&v!=='ok')(n==='HULU'?e.H:e.L).flags.push('Laporan server: '+String(v))}
-  if(e.status==='INFO')e.node='Keduanya';
-  if(!e.params.length)e.params=P.filter(p=>Math.abs(e.delta[p.k])>=p.sig[0]).map(p=>p.k);
+ const t=evalT(),e=evaluate(S,t);
+ if(mode==='DEMO'&&e.H.r&&e.L.r&&S.anTimeline&&S.anTimeline.length){
+  const a=at(S.anTimeline,t)||S.anTimeline[0];
+  return applyAnalysis(e,a,'dataset');
+ }
+ if(mode==='LIVE'&&e.H.r&&e.L.r&&S.an&&Date.now()-S.anAt<=cfg.offMul*cfg.interval*1000){
+  return applyAnalysis(e,S.an,S.an.source==='model_dataset'?'dataset':'server');
  }
  return e;
 }
@@ -638,37 +629,67 @@ function notify(e){
 }
 function toast(html,s='MENUNGGU'){const d=document.createElement('div');d.className='toast';d.innerHTML=ico(s)+'<div>'+html+'</div>';$('#toasts').appendChild(d);setTimeout(()=>d.remove(),6500)}
 
-/* demo loop */
+/* demo loop (berbasis dataset CSV + output model AI asli) */
 const tickMs=()=>Math.max(250,5000/sim.speed);
 function step(){
- if(sim.done)return;
+ if(sim.done||!sim.csv)return;
  const n=Math.max(1,Math.round(sim.speed*tickMs()/5000));
  for(let i=0;i<n;i++){
   sim.t+=5000;
-  if(sim.csv){while(sim.csvI<sim.csv.length&&sim.csv[sim.csvI].t<=sim.t)push(ST.DEMO,sim.csv[sim.csvI].node_id,sim.csv[sim.csvI++]);if(sim.csvI>=sim.csv.length){sim.done=true;toast('Dataset CSV selesai diputar. Klik Normal untuk kembali ke data sintetis.')}}
-  else for(const nd of NODES)push(ST.DEMO,nd,gen(nd,sim.t,sim.fx));
-  const e=current();updateLog(e);S.score.push({t:e.t,s:e.s});S.cur=e;
+  while(sim.csvI<sim.csv.length&&sim.csv[sim.csvI].t<=sim.t)push(ST.DEMO,sim.csv[sim.csvI].node_id,sim.csv[sim.csvI++]);
+  if(sim.csvI>=sim.csv.length){sim.done=true;toast('Dataset CSV selesai diputar. Klik Putar dataset video atau pilih skenario untuk mengulang.')}
+  const e=current();updateLog(e);if(Number.isFinite(e.s))S.score.push({t:e.t,s:e.s});S.cur=e;
   if(sim.done)break;
  }
- ST.DEMO.rssi={HULU:-56-Math.round(Math.random()*4),HILIR:-63-Math.round(Math.random()*5)};
+ ST.DEMO.rssi={HULU:-58,HILIR:-64};
  if(S.score.length>3000)S.score.splice(0,S.score.length-3000);
  schedule();
 }
 function loop(){clearTimeout(sim.timer);if(mode!=='DEMO')return;sim.timer=setTimeout(()=>{step();loop()},tickMs())}
-function scenario(s){
- if(s==='normal'||sim.csv||sim.done){sim.csv=null;sim.csvInt=0;sim.done=false;sim.fx=[];prefill();S.cur=current()}
- if(s!=='normal'&&!sim.fx.some(f=>f.type===s)){const f={type:s,t0:sim.t};if(s==='rusak'){const r=at(ST.DEMO.data.HILIR,sim.t);f.v=r?r.ph:7}sim.fx.push(f)}
- scenBtns();schedule();loop();
+function jumpDemoTo(startTs,scenKey){
+ const st=ST.DEMO;st.data={HULU:[],HILIR:[]};st.score=[];st.ev=null;st.log=[];st.last={status:'MENUNGGU',since:0};for(const k in sigs)delete sigs[k];
+ sim.scen=scenKey;sim.done=false;sim.csvI=0;sim.t=startTs;
+ while(sim.csvI<sim.csv.length&&sim.csv[sim.csvI].t<=sim.t)push(st,sim.csv[sim.csvI].node_id,sim.csv[sim.csvI++]);
+ for(const item of st.anTimeline){
+  if(item.t>sim.t)break;
+  if(Number.isFinite(item.anomaly_score))st.score.push({t:item.t,s:item.anomaly_score});
+ }
+ S.cur=current();scenBtns();schedule();loop();
 }
-const scenBtns=()=>$$('#scen button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.s==='normal'?!sim.fx.length&&!sim.csv:sim.fx.some(f=>f.type===b.dataset.s))));
+async function scenario(s){
+ try{
+  const d=await ensureDemoDataset();
+  sim.csv=d.rows;sim.csvInt=5000;ST.DEMO.anTimeline=d.analisis.timeline||[];
+  const sc=d.analisis.scenarios||{};
+  let startTs=d.rows[0].t+42*MIN;
+  if(s==='hujan'&&sc.hujan)startTs=sc.hujan;
+  else if(s==='buang'&&sc.buang)startTs=sc.buang;
+  else if(s==='rusak'&&sc.rusak)startTs=sc.rusak+11*MIN;
+  else if(s==='normal'&&sc.normal)startTs=Math.min(d.rows[d.rows.length-1].t,sc.normal+42*MIN);
+  jumpDemoTo(startTs,s);
+ }catch(err){
+  toast('Dataset demo tidak bisa dimuat. Jalankan lewat server HTTP atau unggah CSV lewat Muat CSV tim.');
+ }
+}
+const scenBtns=()=>$$('#scen button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.s===sim.scen)));
 function parseCSV(txt){
  const L=txt.trim().split(/\r?\n/),hd=L.shift().split(',').map(s=>s.trim().replace(/^"|"$/g,'').toLowerCase()),rows=[];
  for(const ln of L){const c=ln.split(','),o={};hd.forEach((h,i)=>o[h]=(c[i]||'').trim().replace(/^"|"$/g,''));const t=Date.parse(o.timestamp),nd=String(o.node_id||'').toUpperCase();if(isNaN(t)||!NODES.includes(nd))continue;const r={node_id:nd,t};for(const p of P){const v=parseFloat(o[p.k]);r[p.k]=isFinite(v)?v:NaN}rows.push(r)}
  return rows.sort((a,b)=>a.t-b.t);
 }
 
-/* MQTT live */
-let client=null,conn='terputus';
+/* MQTT live + model AI dataset terlatih */
+let client=null,conn='terputus',lastServerMqttAn=0;
+function rulesPayload(){return {ph_min:cfg.phMin,ph_max:cfg.phMax,tds_max:cfg.tds,dtemp_max:cfg.dTemp,tau_min:cfg.tau,sd_k:cfg.sd}}
+async function runLocalModelLive(){
+ const st=ST.LIVE;
+ if(mode!=='LIVE'||!st.data.HULU.length||!st.data.HILIR.length)return;
+ if(Date.now()-lastServerMqttAn<10000)return;
+ const m=await ensureModel();
+ if(!m)return;
+ const a=m.analyzeLatest(st.data.HULU.slice(-1800),st.data.HILIR.slice(-1800),rulesPayload());
+ if(a){st.an=a;st.anAt=Date.now();const e=current();updateLog(e);if(Number.isFinite(e.s))st.score.push({t:e.t,s:e.s});if(st.score.length>3000)st.score.shift();S.cur=e;schedule()}
+}
 function setConn(s,x=''){conn=s;const c=$('#conn');c.classList.toggle('on',s==='terhubung');c.innerHTML='<i></i>MQTT '+esc(s);$('#connx').textContent=x||cfg.broker}
 function loadMqtt(){return new Promise((ok,no)=>{if(window.mqtt)return ok();const s=document.createElement('script');s.src='https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js';s.onload=ok;s.onerror=no;document.head.appendChild(s)})}
 async function connect(){
@@ -677,10 +698,13 @@ async function connect(){
  try{await loadMqtt()}catch(e){setConn('gagal','Pustaka mqtt.js tidak termuat. Periksa koneksi internet.');return}
  if(mode!=='LIVE')return;
  try{
-  client=window.mqtt.connect(cfg.broker,{clientId:'ks-web-'+Math.random().toString(16).slice(2,10),reconnectPeriod:5000,connectTimeout:8000});
+  const opts={clientId:'ks-web-'+Math.random().toString(16).slice(2,10),reconnectPeriod:5000,connectTimeout:8000};
+  if(cfg.mqttUser)opts.username=cfg.mqttUser;
+  if(cfg.mqttPass)opts.password=cfg.mqttPass;
+  client=window.mqtt.connect(cfg.broker,opts);
   client.on('connect',()=>{setConn('terhubung');client.subscribe([cfg.prefix+'/node/HULU',cfg.prefix+'/node/HILIR',cfg.prefix+'/analisis'])});
   client.on('reconnect',()=>setConn('menghubungkan ulang'));
-  client.on('error',()=>setConn('gagal','Broker menolak atau tidak terjangkau. Jika halaman dibuka di pratinjau claude.ai, WebSocket memang diblokir; jalankan dari hosting sendiri.'));
+  client.on('error',e=>setConn('gagal',(e&&e.message?e.message+' · ':'')+'Periksa broker & kredensial MQTT di Pengaturan.'));
   client.on('close',()=>{if(conn==='terhubung')setConn('terputus')});
   client.on('message',(tp,buf)=>onMsg(tp,buf.toString()));
  }catch(e){setConn('gagal','Alamat broker tidak valid.')}
@@ -689,13 +713,18 @@ function onMsg(topic,txt){
  let j;try{j=JSON.parse(txt)}catch(e){return}
  if(!j||typeof j!=='object')return;
  const st=ST.LIVE;
- if(topic.endsWith('/analisis')){st.an=j;st.anAt=Date.now()}
- else{const node=String(j.node_id||topic.split('/').pop()).toUpperCase();if(!NODES.includes(node))return;
-  const t=Date.parse(j.timestamp),r={node_id:node,t:isNaN(t)?Date.now():t};
+ if(topic.endsWith('/analisis')){
+  st.an=j;st.anAt=Date.now();
+  if(j.source!=='model_dataset')lastServerMqttAn=Date.now();
+ }else{
+  const node=String(j.node_id||topic.split('/').pop()).toUpperCase();if(!NODES.includes(node))return;
+  const r={node_id:node,t:Date.now()};
   for(const p of P){const v=Number(j[p.k]);r[p.k]=j[p.k]!=null&&isFinite(v)?v:NaN}
   if(j.rssi!=null&&isFinite(+j.rssi))st.rssi[node]=+j.rssi;
-  st.recv[node]=Date.now();push(st,node,r)}
- if(mode==='LIVE'){const e=current();updateLog(e);st.score.push({t:e.t,s:e.s});if(st.score.length>3000)st.score.shift();S.cur=e;schedule()}
+  st.recv[node]=r.t;push(st,node,r);
+  runLocalModelLive();
+ }
+ if(mode==='LIVE'){const e=current();updateLog(e);if(Number.isFinite(e.s))st.score.push({t:e.t,s:e.s});if(st.score.length>3000)st.score.shift();S.cur=e;schedule()}
 }
 
 /* render */
@@ -727,7 +756,8 @@ function banner(e){
  $('#bsince').textContent=e.status==='MENUNGGU'?'belum ada data':'sejak '+hm(since)+' WIB';
  if($('#bmsg').textContent!==e.msg)$('#bmsg').textContent=e.msg;
  $('#bN').textContent=fmt(e.N,0);$('#bA').textContent=e.A.length||e.Aflag?1:0;$('#bth').textContent='Skor / θ '+fmt(e.theta,2);$('#bS').textContent=fmt(e.s,2);
- $('#bsrc').textContent=(e.src==='server'?'Sumber: server analisis':'Sumber: aturan cadangan di browser')+(mode==='DEMO'?' · data simulasi':'');
+ $('#bsrc').textContent=e.src==='server'?'Sumber: Server AI MQTT (Isolation Forest)':e.src==='dataset'?(mode==='DEMO'?'Sumber: Dataset + Model AI (Isolation Forest)':'Sumber: Model AI + Dataset (Isolation Forest)'):'Menunggu analisis model AI…';
+ if(!Number.isFinite(e.s)){$('#bS').textContent='–';$('#bN').textContent='–';$('#bsrc').textContent='Menunggu hasil model AI (butuh dua node aktif).'}
 }
 function level(node,p,e){
  const h=node==='HULU'?e.H:e.L,x=h.r[p.k];
@@ -834,10 +864,10 @@ function drawScore(){
  s.innerHTML=g;
 }
 function scoreRd(e){
- $('#scSrc').textContent=e.src==='server'?'Isolation Forest, dari server':mode==='DEMO'?'estimasi browser, data simulasi':'estimasi browser, server belum masuk';
+ $('#scSrc').textContent=(e.src==='server'||e.src==='dataset')?'Isolation Forest + Random Forest (Dataset)':'Menunggu model AI…';
  const box=$('#scRd');if(!box.dataset.b){box.dataset.b='1';box.innerHTML='<div><div class="big" id="scBig">–</div><div class="mute" id="scTh"></div></div><div><div class="mute">Pola dikenali</div><b id="scPat"></b></div>'}
  const big=$('#scBig');big.classList.toggle('hot',e.s>e.theta);tween(big,e.s,v=>fmt(v,2));
- $('#scTh').textContent=`ambang θ ${fmt(e.theta,2)}`;const pt=e.pattern||'Tidak ada pola anomali';if($('#scPat').textContent!==pt)$('#scPat').textContent=pt;
+ $('#scTh').textContent=`ambang θ ${fmt(e.theta,3)}`;const pt=e.pattern||(Number.isFinite(e.s)?'Tidak ada pola anomali':'Menunggu dua node aktif');if($('#scPat').textContent!==pt)$('#scPat').textContent=pt;
 }
 function healthP(e){
  $('#health').innerHTML=[e.H,e.L].map(h=>{
@@ -895,13 +925,13 @@ function renderRiwayat(){
 }
 
 /* settings */
-const CF=[['cfgA','phMin','Ambang pH bawah','Default 6',.1],['cfgA','phMax','Ambang pH atas','Default 9',.1],['cfgA','tds','Ambang TDS hilir (ppm)','Default 1000, batas atas sensor',10],['cfgA','dTemp','Ambang Δsuhu hilir − hulu (°C)','Default 3',.1],['cfgA','tau','τ waktu tempuh (menit)','Default 12, masih placeholder',1],['cfgA','sd','Batas simpangan (SD)','Default 3; dibanding rata-rata 30 menit',.5],['cfgA','offMul','Interval offline (× interval kirim)','Default 3',1],['cfgA','theta','Ambang skor θ cadangan','Dipakai jika field threshold tidak ada. Default 0,55',.01],
- ['cfgB','interval','Interval kirim perangkat (detik)','Perangkat asli 60. Mode DEMO selalu 5',1],['cfgB','broker','Broker MQTT (WebSocket)','Port perlu dicek ulang saat uji',null],['cfgB','prefix','Awalan topik','Topik: …/node/HULU, …/node/HILIR, …/analisis',null]];
-function buildCfg(){for(const [box,k,l,h,st] of CF)$('#'+box).insertAdjacentHTML('beforeend',`<div class="fld"><label for="c-${k}">${l}</label><input id="c-${k}" data-k="${k}" type="${st?'number':'text'}" ${st?`step="${st}"`:''} inputmode="${st?'decimal':'url'}"><small>${h}</small></div>`)}
+const CF=[['cfgA','phMin','Ambang pH bawah','Default 6',.1],['cfgA','phMax','Ambang pH atas','Default 9',.1],['cfgA','tds','Ambang TDS hilir (ppm)','Default 1000, batas atas sensor',10],['cfgA','dTemp','Ambang Δsuhu hilir − hulu (°C)','Default 3',.1],['cfgA','tau','τ waktu tempuh (menit)','Default 12',1],['cfgA','sd','Batas simpangan (SD)','Default 3; dibanding baseline dataset/30 menit',.5],['cfgA','offMul','Interval offline (× interval kirim)','Default 3',1],['cfgA','theta','Ambang skor θ model','Default 0,795 (model_config.json)',.005],
+ ['cfgB','interval','Interval kirim perangkat (detik)','Perangkat asli 60. Mode DEMO selalu 5',1],['cfgB','broker','Broker MQTT (WebSocket)','Default EMQX Cloud WSS port 8084',null],['cfgB','mqttUser','Username MQTT','Akun subscribe EMQX Cloud',null],['cfgB','mqttPass','Password MQTT','Disimpan di browser ini',null],['cfgB','prefix','Awalan topik','Topik: …/node/HULU, …/node/HILIR, …/analisis',null]];
+function buildCfg(){for(const [box,k,l,h,st] of CF)$('#'+box).insertAdjacentHTML('beforeend',`<div class="fld"><label for="c-${k}">${l}</label><input id="c-${k}" data-k="${k}" type="${k==='mqttPass'?'password':st?'number':'text'}" ${st?`step="${st}"`:''} inputmode="${st?'decimal':k==='broker'?'url':'text'}" autocomplete="off"><small>${h}</small></div>`)}
 function fillCfg(){for(const c of CF)$('#c-'+c[1]).value=cfg[c[1]]}
 
 /* static content */
-const FLOW=[['Sensor','Lima sensor di tiap node: pH, suhu, kekeruhan, TDS, tinggi muka air.','<path d="M10 3h4v10a4 4 0 1 1-4 0z"/><path d="M10 9h4"/>'],['ESP32','Membaca sensor, mengirim JSON tiap 60 detik (5 detik saat simulasi).','<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3"/>'],['MQTT','Broker menyalurkan topik <code>jagakali/node/HULU</code> dan <code>…/HILIR</code>.','<circle cx="12" cy="12" r="2.5"/><path d="M5.6 5.6a9 9 0 0 0 0 12.8M18.4 5.6a9 9 0 0 1 0 12.8M8.5 8.5a4.5 4.5 0 0 0 0 7M15.5 8.5a4.5 4.5 0 0 1 0 7"/>'],['Analisis AI','Server Python menghitung skor Isolation Forest dan selisih, lalu kirim ke <code>jagakali/analisis</code>.','<path d="M4 18l5-6 4 3 7-9"/><circle cx="20" cy="6" r="1.5"/>'],['Dashboard','Website ini subscribe lewat WebSocket. Jika analisis tidak masuk, aturan cadangan di browser mengambil alih.','<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4M7 13l3-3 2 2 4-4"/>']];
+const FLOW=[['Sensor','Lima sensor di tiap node: pH, suhu, kekeruhan, TDS, tinggi muka air.','<path d="M10 3h4v10a4 4 0 1 1-4 0z"/><path d="M10 9h4"/>'],['ESP32','Membaca sensor, mengirim JSON tiap 60 detik (5 detik saat simulasi).','<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3"/>'],['MQTT','Broker menyalurkan topik <code>node/HULU</code> dan <code>node/HILIR</code>.','<circle cx="12" cy="12" r="2.5"/><path d="M5.6 5.6a9 9 0 0 0 0 12.8M18.4 5.6a9 9 0 0 1 0 12.8M8.5 8.5a4.5 4.5 0 0 0 0 7M15.5 8.5a4.5 4.5 0 0 1 0 7"/>'],['Analisis AI','Model Isolation Forest + Random Forest terlatih pada dataset Kali Surabaya mengevaluasi tiap pembacaan secara langsung.','<path d="M4 18l5-6 4 3 7-9"/><circle cx="20" cy="6" r="1.5"/>'],['Dashboard','Dashboard membaca hasil model AI terlatih dan dataset demo tanpa estimasi buatan browser.','<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4M7 13l3-3 2 2 4-4"/>']];
 $('#flow').innerHTML=FLOW.map((f,i)=>(i?'<div class="arw" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 12h15M13 6l6 6-6 6"/></svg></div>':'')+`<div class="st"><svg viewBox="0 0 24 24" aria-hidden="true">${f[2]}</svg><h3>${f[0]}</h3><p>${f[1]}</p></div>`).join('');
 $('#sensT').innerHTML=[['pH','–','Tingkat keasaman air (0–14). Limbah asam atau basa menggeser pH.','6–9, kelas II PP 22/2021'],['Suhu','°C','Suhu air. Buangan panas menaikkan suhu hilir dibanding hulu.','Δsuhu hilir − hulu maks. 3 °C'],['Kekeruhan','NTU','Partikel melayang di air. Naik saat hujan maupun saat ada buangan.','Tanpa ambang resmi; dibaca relatif terhadap baseline, tidak dikonversi ke TSS'],['TDS','ppm','Estimasi zat terlarut dari daya hantar listrik. Sensor jenuh di 1000 ppm.','1000 ppm di hilir'],['Tinggi muka air','cm','Ketinggian permukaan sungai. Membedakan hujan atau limpasan dari buangan.','Relatif terhadap baseline']].map(r=>`<tr><td><b>${r[0]}</b></td><td class="nw">${r[1]}</td><td>${r[2]}</td><td>${r[3]}</td></tr>`).join('');
 $('#statT').innerHTML=[['AMAN','Tidak ada penyimpangan.'],['WASPADA','Skor anomali s<sub>t</sub> &gt; θ, atau tepat satu parameter hilir menyimpang (N<sub>t</sub> = 1).'],['BAHAYA','Ambang acuan terlampaui (A<sub>t</sub> = 1), atau dua parameter hilir atau lebih menyimpang (N<sub>t</sub> ≥ 2).'],['INFO','Kekeruhan dan tinggi air naik di kedua node, jadi tidak dianggap pembuangan.']].map(r=>`<tr><td>${badge(r[0])}</td><td>${r[1]}</td></tr>`).join('')+'<tr><td class="mute">Menyimpang</td><td>Nilai hilir berbeda dari rata-rata 30 menit terakhirnya lebih dari 3 simpangan baku. Perubahan yang sama di hulu dianggap berasal dari hulu.</td></tr>';
@@ -917,20 +947,27 @@ fig.addEventListener('pointermove',ev=>{tipEv={clientX:ev.clientX};onTip(tipEv)}
 fig.addEventListener('pointerleave',hideTip);
 $('#scen').addEventListener('click',ev=>{const b=ev.target.closest('button');if(b)scenario(b.dataset.s)});
 $('#speed').addEventListener('click',ev=>{const b=ev.target.closest('button');if(!b)return;sim.speed=+b.dataset.v;$$('#speed button').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));loop()});
-function loadCSV(text,name){
+async function loadCSV(text,name,timeline){
  const rows=parseCSV(text);if(!rows.length){toast('CSV tidak terbaca. Pastikan kolom timestamp, node_id, dan lima parameter ada.');return}
  if(mode!=='DEMO')setMode('DEMO');
  const st=ST.DEMO;st.data={HULU:[],HILIR:[]};st.score=[];st.ev=null;st.log=[];st.last={status:'MENUNGGU',since:0};for(const k in sigs)delete sigs[k];
- const hu=rows.filter(r=>r.node_id==='HULU');sim.csvInt=hu.length>1?Math.max(5000,(hu[hu.length-1].t-hu[0].t)/(hu.length-1)):5000;
- sim.csv=rows;sim.csvI=0;sim.fx=[];sim.done=false;sim.t=rows[0].t-5000;scenBtns();S.cur=current();toast(`Memutar ${rows.length} baris dari ${esc(name)}`);schedule();loop();
+ const hu=rows.filter(r=>r.node_id==='HULU'),hi=rows.filter(r=>r.node_id==='HILIR');
+ sim.csvInt=hu.length>1?Math.max(5000,(hu[hu.length-1].t-hu[0].t)/(hu.length-1)):5000;
+ sim.csv=rows;sim.csvI=0;sim.scen='video';sim.done=false;sim.t=rows[0].t-5000;
+ st.anTimeline=Array.isArray(timeline)?timeline:[];
+ if(!st.anTimeline.length){
+  const m=await ensureModel();
+  if(m)st.anTimeline=m.analyzeTimeline(hu,hi,rulesPayload());
+ }
+ scenBtns();S.cur=current();toast(`Memutar ${rows.length} baris dari ${esc(name)} (model AI + dataset)`);schedule();loop();
 }
 $('#csv').addEventListener('change',async ev=>{const f=ev.target.files[0];ev.target.value='';if(f)loadCSV(await f.text(),f.name)});
-$('#vid').addEventListener('click',async()=>{try{const r=await fetch('jagakali_demo_video_5detik.csv');if(!r.ok)throw 0;loadCSV(await r.text(),'dataset video bawaan')}catch(e){toast('File jagakali_demo_video_5detik.csv tidak ditemukan di folder yang sama dengan index.html.')}});
+$('#vid').addEventListener('click',async()=>{try{const d=await ensureDemoDataset();const r=await fetch('jagakali_demo_video_5detik.csv');loadCSV(await r.text(),'dataset video bawaan',d.analisis.timeline)}catch(e){toast('File jagakali_demo_video_5detik.csv tidak ditemukan di folder yang sama dengan index.html.')}});
 $('#modesw').addEventListener('click',ev=>{const b=ev.target.closest('button');if(b&&b.dataset.m!==mode)setMode(b.dataset.m)});
 function setMode(m){
  mode=m;S=ST[m];document.body.className=m==='LIVE'?'is-live':'is-demo';
  $$('#modesw button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.m===m)));
- if(m==='LIVE'){clearTimeout(sim.timer);connect()}else{if(client){try{client.end(true)}catch(e){}client=null}setConn('terputus');loop()}
+ if(m==='LIVE'){clearTimeout(sim.timer);connect()}else{if(client){try{client.end(true)}catch(e){}client=null}setConn('terputus');if(!ST.DEMO.data.HILIR.length)scenario('normal');else loop()}
  S.cur=current();for(const k in sigs)delete sigs[k];if(view==='riwayat')renderRiwayat();schedule();
 }
 $('#reconn').addEventListener('click',connect);
@@ -945,7 +982,7 @@ document.addEventListener('submit',ev=>{const f=ev.target.closest('.rv');if(!f)r
 $('#dl').addEventListener('click',()=>{const rows=histRows(),name=`jagakali_${$('#rNode').value}_${$('#rFrom').value||ymd(evalT())}.csv`;try{const u=URL.createObjectURL(new Blob([csvOf(rows)],{type:'text/csv'})),a=document.createElement('a');a.href=u;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),4000);toast(`Mengunduh ${esc(name)}, ${rows.length} baris. Jika tidak muncul, pakai Salin CSV.`)}catch(e){toast('Unduhan diblokir browser. Pakai Salin CSV.')}});
 $('#cp').addEventListener('click',async()=>{try{await navigator.clipboard.writeText(csvOf(histRows()));toast('CSV tersalin ke papan klip')}catch(e){toast('Browser menolak akses papan klip')}});
 buildCfg();
-document.addEventListener('input',ev=>{const k=ev.target.dataset&&ev.target.dataset.k;if(!k||!ev.target.id.startsWith('c-'))return;const num=typeof DEF[k]==='number',v=num?parseFloat(ev.target.value):ev.target.value.trim();if(num&&(!isFinite(v)||v<0))return;if(!num&&!v)return;cfg[k]=v;saveCfg();S.cur=current();schedule()});
+document.addEventListener('input',ev=>{const k=ev.target.dataset&&ev.target.dataset.k;if(!k||!ev.target.id.startsWith('c-'))return;const num=typeof DEF[k]==='number',v=num?parseFloat(ev.target.value):k==='mqttPass'?ev.target.value:ev.target.value.trim();if(num&&(!isFinite(v)||v<0))return;if(!num&&!v&&k!=='mqttUser'&&k!=='mqttPass')return;cfg[k]=v;saveCfg();S.cur=current();schedule()});
 $('#reset').addEventListener('click',()=>{Object.assign(cfg,DEF);saveCfg();fillCfg();S.cur=current();schedule();toast('Pengaturan dikembalikan ke default')});
 $('#notif').addEventListener('click',async()=>{try{if(!('Notification' in window))throw 0;const p=await Notification.requestPermission();$('#notifS').textContent=p==='granted'?'Notifikasi browser aktif':'Izin notifikasi ditolak; notifikasi tetap tampil di halaman'}catch(e){$('#notifS').textContent='Browser ini tidak mendukung notifikasi; notifikasi tetap tampil di halaman'}});
 function route(){
@@ -960,7 +997,7 @@ const ro=new ResizeObserver(()=>{if(view==='dashboard'&&S.cur){drawCmp();drawSco
 setInterval(()=>{if(mode==='LIVE'){S.cur=current();updateLog(S.cur);schedule()}},1000);
 
 /* boot */
-pressTabs();setConn('terputus');prefill();S.cur=current();scenBtns();route();loop();
+pressTabs();setConn('terputus');scenario('normal');route();
 slider($('#modesw'),'button[aria-pressed=true]');slider($('#speed'),'button[aria-pressed=true]');slider($('#ptabs'),'button[aria-pressed=true]');slider($('#rtabs'),'button[aria-pressed=true]');slider($('#nav'),'a[aria-current=page]');
 }
 </script>
