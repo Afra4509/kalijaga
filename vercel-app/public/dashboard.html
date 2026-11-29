@@ -674,9 +674,11 @@ function connect(){
  if(mode!=='LIVE')return;
  setConn('menghubungkan');
  client=new EventSource('/api/live');
- client.addEventListener('ready',()=>setConn('terhubung'));
+ let problem='';
+ client.addEventListener('problem',event=>{problem=JSON.parse(event.data);setConn('terputus',problem)});
+ client.addEventListener('ready',()=>{problem='';setConn('terhubung')});
  client.onmessage=event=>{const [topic,payload]=JSON.parse(event.data);onMsg(topic,payload)};
- client.onerror=()=>setConn('terputus','Mencoba menghubungkan ulang…');
+ client.onerror=()=>setConn('terputus',problem||(client?.readyState===EventSource.CLOSED?'Endpoint /api/live gagal dibuka. Periksa deployment Vercel.':'Mencoba menghubungkan ulang…'));
 }
 function onMsg(topic,txt){
  let j;try{j=JSON.parse(txt)}catch(e){return}
