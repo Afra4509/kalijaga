@@ -237,7 +237,7 @@ h2{font-size:18px;font-weight:600;letter-spacing:-.01em}
 .banner{border-radius:18px;padding:22px 26px 30px;box-shadow:none}
 .banner::after{content:"";position:absolute;inset:auto 0 0 0;height:14px;background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='14' viewBox='0 0 120 14'%3E%3Cpath d='M0 7 Q15 1 30 7 T60 7 T90 7 T120 7 V14 H0Z' fill='white' fill-opacity='.16'/%3E%3C/svg%3E") repeat-x 0 0/120px 14px;animation:tide 6s linear infinite}
 @keyframes tide{to{background-position:120px 0}}
-.s-AMAN{--sc:#0F7A46;background:#0F7A46}.s-WASPADA{--sc:#F2B705;background:#F2B705}.s-BAHAYA{--sc:#C4231A;background:#C4231A}.s-INFO{--sc:#2156D4;background:#2156D4}.s-MENUNGGU{--sc:#5D6B73;background:#5D6B73}
+.s-AMAN{--sc:#0F7A46;background:#0F7A46}.s-WASPADA{--sc:#F2B705;background:#F2B705}.s-BAHAYA{--sc:#C4231A;background:#C4231A}.s-INFO{--sc:#2156D4;background:#2156D4}.s-PARSIAL{--sc:#176579;background:#176579;color:white}.s-MENUNGGU{--sc:#5D6B73;background:#5D6B73}
 .banner.s-BAHAYA .bi{animation:beat 1.6s var(--ease) infinite}
 @keyframes beat{0%,100%{box-shadow:0 0 0 0 rgba(255,255,255,.45)}60%{box-shadow:0 0 0 14px rgba(255,255,255,0)}}
 .bx div{border-radius:10px;background:rgba(255,255,255,.14)}
@@ -326,7 +326,7 @@ html.js.ready #tide:not(.on){display:none}
     <div class="ph"><h2 id="cmpTitle">Hulu vs Hilir</h2><div class="legend"><span><i class="k hi"></i>HILIR</span><span><i class="k"></i><span id="lgHu">HULU</span></span></div></div>
     <div class="ctl">
      <div class="pill" id="ptabs"></div>
-     <div class="pill" id="rtabs"><button data-r="60">1 jam</button><button data-r="360">6 jam</button><button data-r="1440">24 jam</button><button data-r="10080">7 hari</button></div>
+     <div class="pill" id="rtabs"><button data-r="5">5 menit</button><button data-r="60">1 jam</button><button data-r="360">6 jam</button><button data-r="1440">24 jam</button><button data-r="10080">7 hari</button></div>
      <label class="tog"><input type="checkbox" id="align" checked>Selaraskan waktu tempuh (τ)</label>
     </div>
     <div class="fig" id="cmpfig"><svg id="cmp" role="img" aria-label="Grafik perbandingan hulu dan hilir"></svg><div class="tip" id="tip"></div></div>
@@ -465,7 +465,7 @@ const iso=ms=>ymd(ms)+'T'+hms(ms)+'+07:00';
 const cap=s=>s.startsWith('pH')||s.startsWith('TDS')?s:s[0].toUpperCase()+s.slice(1);
 const lst=a=>a.length<3?a.join(' dan '):a.slice(0,-1).join(', ')+', dan '+a[a.length-1];
 const LBL={AMAN:'AMAN',WASPADA:'WASPADA',BAHAYA:'BAHAYA',INFO:'INFO HUJAN',MENUNGGU:'MENUNGGU DATA'};
-const RANK={MENUNGGU:-1,AMAN:0,INFO:1,WASPADA:2,BAHAYA:3};
+const RANK={PARSIAL:0,MENUNGGU:-1,AMAN:0,INFO:1,WASPADA:2,BAHAYA:3};
 const IC={AMAN:'<circle cx="12" cy="12" r="9.5"/><path d="M7.6 12.4l3 3 5.8-6.2"/>',
  WASPADA:'<path d="M12 3.2 22.2 20.6H1.8z"/><path d="M12 9.6v5M12 17.6v.1"/>',
  BAHAYA:'<path d="M8.1 2.6h7.8l5.5 5.5v7.8l-5.5 5.5H8.1l-5.5-5.5V8.1z"/><path d="M12 7.4v6.2M12 16.6v.1"/>',
@@ -553,7 +553,24 @@ function dnOf(st,p,t,d){const v=[];for(let s=t-120*MIN;s<t-5*MIN;s+=2*MIN){const
 function evaluate(st,t){
  const k=cfg.sd,H=health(st,'HULU',t),L=health(st,'HILIR',t);
  const e={t,H,L,z:{},dn:{},dev:[],shared:[],A:[],N:0,s:0,theta:cfg.theta,tau:cfg.tau,status:'AMAN',delta:{},pattern:'',msg:'',src:'browser',node:'HILIR',params:[]};
- if(!H.r||!L.r){e.status='MENUNGGU';e.msg='Belum ada data dari '+lst(NODES.filter(n=>!(n==='HULU'?H:L).r).map(n=>'node '+n))+'.';return e}
+ if(st===ST.LIVE&&(!H.online||!L.online)){
+  const active=[H,L].filter(h=>h.online);
+  e.s=NaN;e.status='MENUNGGU';
+  if(!active.length){e.msg=H.r||L.r?'Paket baru belum diterima. Tabel menampilkan pembacaan terakhir.':'Menunggu paket sensor pertama.';return e}
+  const h=active[0];e.node=h.node;e.status='PARSIAL';
+  const other=h===H?'HILIR':'HULU';
+  e.msg='Pembacaan '+h.node+' aktif. Perbandingan sungai menunggu '+other+'.';
+  for(const key of ['ph','tds_ppm_est']){
+   const v=h.r[key];if(!Number.isFinite(v)||v<0||(key==='ph'&&v>14))continue;
+   if(key==='ph'?(v<cfg.phMin||v>cfg.phMax):v>=cfg.tds){
+    e.A.push({node:h.node,k:key});e.params.push(key);
+    e.status='WASPADA';e.pattern='Ambang sensor terlampaui';
+    e.msg+=' '+PK[key].n+' '+h.node+' '+vtxt(PK[key],v)+' melewati ambang.';
+   }
+  }
+  return e;
+ }
+ if(!H.r||!L.r){e.status='MENUNGGU';e.msg='Menunggu pembacaan kedua node.';return e}
  const hu=med5(st.data.HULU,t-cfg.tau*MIN)||H.f,hf=L.f,uf=H.f;
  for(const p of P)e.delta[p.k]=hf[p.k]-hu[p.k];
  let base=0,bn=0;const upIn=(p,sg)=>{if(H.bad.has(p.k)||!sg)return false;for(let dt=0;dt<=(cfg.tau+2)*MIN;dt+=MIN){const z=zAt(st.data.HULU,p.k,t-dt,p.floor);if(Math.abs(z)>k&&Math.sign(z)===sg)return true}return false};
@@ -599,7 +616,7 @@ const evalT=()=>{if(mode==='DEMO')return sim.t;const a=S.data.HULU,b=S.data.HILI
 const patName=s=>{s=String(s).replace(/_/g,' ');return s.charAt(0).toUpperCase()+s.slice(1)};
 function current(){
  const e=evaluate(S,evalT());
- if(mode==='LIVE'&&S.an&&Date.now()-S.anAt<=cfg.offMul*cfg.interval*1000){
+ if(mode==='LIVE'&&e.H.online&&e.L.online&&S.an&&Date.now()-S.anAt<=cfg.offMul*cfg.interval*1000){
   const a=S.an,st=String(a.status||'').toUpperCase();e.src='server';
   if(st.startsWith('INFO'))e.status='INFO';else if(['AMAN','WASPADA','BAHAYA'].includes(st))e.status=st;
   if(isFinite(+a.anomaly_score))e.s=+a.anomaly_score;if(a.threshold!=null&&isFinite(+a.threshold))e.theta=+a.threshold;
@@ -615,7 +632,7 @@ function current(){
 }
 function updateLog(e){
  const st=S,t=e.t;
- if(e.status==='AMAN'||e.status==='MENUNGGU'){if(st.ev&&t-st.evLast>2*MIN)st.ev=null}
+ if(e.status==='AMAN'||e.status==='MENUNGGU'||e.status==='PARSIAL'){if(st.ev&&t-st.evLast>2*MIN)st.ev=null}
  else{
   const fam=e.status==='INFO'?'I':'A';let ev=st.ev;
   if(!ev||ev.fam!==fam){ev={id:++st.seq,t,fam,node:e.node,status:e.status,pattern:e.pattern,params:[],peak:{},rev:false,note:''};st.log.unshift(ev);st.ev=ev}
@@ -628,7 +645,6 @@ function updateLog(e){
  if(e.status!==st.last.status){const prev=st.last.status;st.last={status:e.status,since:t};if(RANK[e.status]>RANK[prev]&&RANK[e.status]>=2)notify(e)}
 }
 function notify(e){
- if(!e.H.r||!e.L.r)return;
  const now=e.t;if(S.notif[e.status]&&now-S.notif[e.status]<10*MIN)return;S.notif[e.status]=now;
  const r=e.node==='HULU'?e.H.r:e.L.r;
  const body=`${e.status} di ${e.node}, ${hm(e.t)} WIB. pH ${fmt(r.ph,1)} · TDS ${vtxt(PK.tds_ppm_est,r.tds_ppm_est)} ppm · NTU ${fmt(r.turbidity_ntu,0)}`;
@@ -686,11 +702,12 @@ function onMsg(topic,txt){
  const st=ST.LIVE;
  if(topic.endsWith('/analisis')){st.an=j;st.anAt=Date.now()}
  else{const node=String(j.node_id||topic.split('/').pop()).toUpperCase();if(!NODES.includes(node))return;
-  const t=Date.parse(j.timestamp),r={node_id:node,t:isNaN(t)?Date.now():t};
+  const received=Date.now(),measured=Date.parse(j.timestamp);
+  const r={node_id:node,t:received,measuredAt:Number.isFinite(measured)?measured:null};
   for(const p of P){const v=Number(j[p.k]);r[p.k]=j[p.k]!=null&&isFinite(v)?v:NaN}
   if(j.rssi!=null&&isFinite(+j.rssi))st.rssi[node]=+j.rssi;
-  st.recv[node]=Date.now();push(st,node,r)}
- if(mode==='LIVE'){const e=current();updateLog(e);st.score.push({t:e.t,s:e.s});if(st.score.length>3000)st.score.shift();S.cur=e;schedule()}
+  st.recv[node]=received;push(st,node,r);if(mode==='LIVE'&&view==='riwayat')renderRiwayat()}
+ if(mode==='LIVE'){const e=current();updateLog(e);if(Number.isFinite(e.s))st.score.push({t:e.t,s:e.s});if(st.score.length>3000)st.score.shift();S.cur=e;schedule()}
 }
 
 /* render */
@@ -698,19 +715,24 @@ let raf=0;const schedule=()=>{if(!raf)raf=requestAnimationFrame(()=>{raf=0;rende
 function render(){
  const e=S.cur||(S.cur=current());
  $('#clock').textContent=hms(mode==='DEMO'?sim.t:Date.now())+' WIB';
- const c=$('#chip');c.className='chip s-'+e.status;c.innerHTML=ico(e.status)+LBL[e.status];
+ const c=$('#chip');c.className='chip s-'+e.status;c.innerHTML=ico(e.status)+statusLabel(e);
+ if(mode==='LIVE'&&conn==='terhubung'){
+  const received=Math.max(S.recv.HULU,S.recv.HILIR);
+  $('#connx').textContent=received?'Paket terakhir diterima '+hms(received)+' WIB · '+Math.max(0,Math.floor((Date.now()-received)/1000))+' detik lalu':'Menunggu paket sensor pertama';
+ }
  if(view==='dashboard'){banner(e);matrix(e);drawCmp();drawScore();scoreRd(e);healthP(e);mapP(e);logInto('#logMini',S.log.slice(0,5))}
  else if(view==='log')logPage();
 }
 /* banner dibangun sekali; saat status berganti, warna baru menyebar dari ikon seperti air */
-const SCOL={AMAN:'#0F7A46',WASPADA:'#F2B705',BAHAYA:'#C4231A',INFO:'#2156D4',MENUNGGU:'#5D6B73'};
+const statusLabel=e=>e.status==='PARSIAL'?e.node+' LIVE':LBL[e.status];
+const SCOL={AMAN:'#0F7A46',WASPADA:'#F2B705',BAHAYA:'#C4231A',INFO:'#2156D4',MENUNGGU:'#5D6B73',PARSIAL:'#176579'};
 let bPrev=null,bTimer=0;
 function banner(e){
  const b=$('#banner'),since=S.last.status===e.status&&S.last.since?S.last.since:e.t;
  if(!b.dataset.built){b.dataset.built='1';b.innerHTML='<span class="flood" id="flood"></span><span class="bico" id="bico"></span><div class="bl"><b id="blab"></b><span id="bsince"></span></div><div class="bm" id="bmsg"></div><div class="bx"><div><small>N<sub>t</sub></small><b id="bN"></b></div><div><small>A<sub>t</sub></small><b id="bA"></b></div><div><small id="bth"></small><b id="bS"></b></div><p id="bsrc"></p></div>'}
  if(e.status!==bPrev){
   const was=bPrev;bPrev=e.status;
-  $('#bico').innerHTML=ico(e.status,'bi');const lab=$('#blab');lab.textContent=LBL[e.status];lab.classList.remove('pop');void lab.offsetWidth;lab.classList.add('pop');
+  $('#bico').innerHTML=ico(e.status,'bi');const lab=$('#blab');lab.textContent=statusLabel(e);lab.classList.remove('pop');void lab.offsetWidth;lab.classList.add('pop');
   const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
   if(was&&!reduce){const f=$('#flood'),ic=$('#bico').getBoundingClientRect(),br=b.getBoundingClientRect(),x=ic.left-br.left+ic.width/2,y=ic.top-br.top+ic.height/2;
    clearTimeout(bTimer);b.style.background=SCOL[was];b.className='banner s-'+e.status;
@@ -719,10 +741,12 @@ function banner(e){
    bTimer=setTimeout(()=>{b.style.background='';f.style.transition='none';f.style.clipPath='circle(0px at 0 0)'},980)}
   else b.className='banner s-'+e.status;
  }
- $('#bsince').textContent=e.status==='MENUNGGU'?'belum ada data':'sejak '+hm(since)+' WIB';
+ $('#blab').textContent=statusLabel(e);
+ $('#bsince').textContent=e.status==='MENUNGGU'?'menunggu paket':'sejak '+hm(since)+' WIB';
  if($('#bmsg').textContent!==e.msg)$('#bmsg').textContent=e.msg;
  $('#bN').textContent=fmt(e.N,0);$('#bA').textContent=e.A.length||e.Aflag?1:0;$('#bth').textContent='Skor / θ '+fmt(e.theta,2);$('#bS').textContent=fmt(e.s,2);
  $('#bsrc').textContent=(e.src==='server'?'Sumber: server analisis':'Sumber: aturan cadangan di browser')+(mode==='DEMO'?' · data simulasi':'');
+ if(!Number.isFinite(e.s)){$('#bS').textContent='–';$('#bN').textContent='–';$('#bsrc').textContent='Skor perbandingan memerlukan dua node aktif.'}
 }
 function level(node,p,e){
  const h=node==='HULU'?e.H:e.L,x=h.r[p.k];
@@ -753,7 +777,9 @@ function updCell(node,p,e){
  const ic=lv==='over'?ico('BAHAYA'):lv==='near'?ico('WASPADA'):lv==='maint'?ico('TOOL'):lv==='info'?ico('INFO'):'';
  el.className=`cell lv-${lv}${node==='HILIR'?' hi':''}`;
  tween(el.querySelector('b'),x,v=>vtxt(p,v));
- el.querySelector('time').textContent=hms(r.t);
+ const stamp=el.querySelector('time');
+ stamp.textContent=(mode==='LIVE'?'Diterima ':'')+hms(r.t);
+ stamp.title=mode==='LIVE'?(r.measuredAt?'Diukur perangkat '+hms(r.measuredAt)+' WIB':'Waktu perangkat tidak tersedia'):'Waktu simulasi';
  el.querySelector('.tg').innerHTML=t2?ic+esc(t2):'';
  el.querySelector('polyline').setAttribute('points',spark(S.data[node],p.k,e.t,p.floor));
 }
@@ -801,6 +827,7 @@ function drawCmp(){
  if(hiL&&huL&&Math.abs(yh-yu)<18){const m=(yh+yu)/2,d=yh<=yu?-9:9;yh=m+d;yu=m-d}
  const lx=M.l+iw+8;
  if(hiL)g+=`<text class="ldh" x="${lx}" y="${(yh+4).toFixed(1)}">${sm?'':'HILIR '}${vtxt(p,hiL.v)}</text>`;
+ if(huL)g+='<circle r="3" fill="var(--hu)" cx="'+x(huL.t)+'" cy="'+y(huL.v)+'"/>';
  if(huL)g+=`<text class="ldu" x="${lx}" y="${(yu+4).toFixed(1)}">${sm?'':'HULU '}${vtxt(p,huL.v)}</text>`;
  g+=`<line class="guide" id="guide" x1="0" x2="0" y1="${M.t}" y2="${M.t+ih}"/><rect id="hit" x="${M.l}" y="${M.t}" width="${iw}" height="${ih}" fill="transparent"/>`;
  s.innerHTML=g;cmpC={ser,x,M,iw,T,R,sh,p};
@@ -832,13 +859,13 @@ function scoreRd(e){
  $('#scSrc').textContent=e.src==='server'?'Isolation Forest, dari server':mode==='DEMO'?'estimasi browser, data simulasi':'estimasi browser, server belum masuk';
  const box=$('#scRd');if(!box.dataset.b){box.dataset.b='1';box.innerHTML='<div><div class="big" id="scBig">–</div><div class="mute" id="scTh"></div></div><div><div class="mute">Pola dikenali</div><b id="scPat"></b></div>'}
  const big=$('#scBig');big.classList.toggle('hot',e.s>e.theta);tween(big,e.s,v=>fmt(v,2));
- $('#scTh').textContent=`ambang θ ${fmt(e.theta,2)}`;const pt=e.pattern||'Tidak ada pola anomali';if($('#scPat').textContent!==pt)$('#scPat').textContent=pt;
+ $('#scTh').textContent=`ambang θ ${fmt(e.theta,2)}`;const pt=e.pattern||(Number.isFinite(e.s)?'Tidak ada pola anomali':'Menunggu dua node aktif');if($('#scPat').textContent!==pt)$('#scPat').textContent=pt;
 }
 function healthP(e){
  $('#health').innerHTML=[e.H,e.L].map(h=>{
   const rs=S.rssi[h.node];
   const fl=h.flags.map(f=>`<div class="flag">${ico('TOOL')}<span>${esc(f)}</span></div>`).join('')+h.soft.map(f=>`<div class="flag soft">${ico('MENUNGGU')}<span>${esc(f)}</span></div>`).join('');
-  return `<div class="hn"><div class="t"><span>${h.node}</span><span><i class="dot${h.online?'':' off'}"></i>${h.r?h.online?'Online':'OFFLINE':'Belum ada data'}</span></div><div class="mute">Data terakhir ${h.r?hms(h.r.t):'–'} · sinyal ${rs!=null?fmt(rs,0)+' dBm':'tidak dilaporkan'}</div>${fl||'<div class="mute">Kelima sensor normal</div>'}</div>`}).join('');
+  return `<div class="hn"><div class="t"><span>${h.node}</span><span><i class="dot${h.online?'':' off'}"></i>${h.r?h.online?'Online':'OFFLINE':'Belum ada data'}</span></div><div class="mute">Data terakhir ${h.r?hms(h.r.t):'–'} · sinyal ${rs!=null?fmt(rs,0)+' dBm':'tidak dilaporkan'}</div>${fl||(h.r?'<div class="mute">Kelima sensor normal</div>':'')}</div>`}).join('');
 }
 function mapP(e){
  const col={ok:'var(--ok)',warn:'#e0a400',bad:'var(--bad)',info:'var(--info)',off:'var(--gray)'};
@@ -881,7 +908,7 @@ function histRows(){
  for(const n of nd==='SEMUA'?NODES:[nd])for(const r of range(S.data[n],t0,t1))out.push(r);
  return out.sort((a,b)=>a.t-b.t);
 }
-const csvOf=rows=>['node_id,timestamp,'+P.map(p=>p.k).join(',')].concat(rows.map(r=>[r.node_id,iso(r.t),...P.map(p=>isFinite(r[p.k])?r[p.k]:'')].join(','))).join('\n');
+const csvOf=rows=>['node_id,timestamp,'+P.map(p=>p.k).join(',')].concat(rows.map(r=>[r.node_id,iso(r.measuredAt??r.t),...P.map(p=>isFinite(r[p.k])?r[p.k]:'')].join(','))).join('\n');
 function renderRiwayat(){
  if(!$('#rFrom').value){const d=ymd(evalT());$('#rFrom').value=d;$('#rTo').value=d}
  const rows=histRows(),show=rows.slice(-200).reverse();
@@ -923,7 +950,7 @@ $('#csv').addEventListener('change',async ev=>{const f=ev.target.files[0];ev.tar
 $('#vid').addEventListener('click',async()=>{try{const r=await fetch('jagakali_demo_video_5detik.csv');if(!r.ok)throw 0;loadCSV(await r.text(),'dataset video bawaan')}catch(e){toast('File jagakali_demo_video_5detik.csv tidak ditemukan di folder yang sama dengan index.html.')}});
 $('#modesw').addEventListener('click',ev=>{const b=ev.target.closest('button');if(b&&b.dataset.m!==mode)setMode(b.dataset.m)});
 function setMode(m){
- mode=m;S=ST[m];document.body.className=m==='LIVE'?'is-live':'is-demo';
+ mode=m;S=ST[m];ch.range=m==='LIVE'?5:60;ch.align=m!=='LIVE';document.getElementById("align").checked=ch.align;pressTabs();document.body.className=m==='LIVE'?'is-live':'is-demo';
  $$('#modesw button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.m===m)));
  if(m==='LIVE'){clearTimeout(sim.timer);connect()}else{if(client){try{client.close()}catch(e){}client=null}setConn('terputus');loop()}
  S.cur=current();for(const k in sigs)delete sigs[k];if(view==='riwayat')renderRiwayat();schedule();
@@ -955,7 +982,7 @@ const ro=new ResizeObserver(()=>{if(view==='dashboard'&&S.cur){drawCmp();drawSco
 setInterval(()=>{if(mode==='LIVE'){S.cur=current();updateLog(S.cur);schedule()}},1000);
 
 /* boot */
-pressTabs();setConn('terputus');prefill();S.cur=current();scenBtns();route();loop();
+pressTabs();prefill();scenBtns();setMode('LIVE');route();
 slider($('#modesw'),'button[aria-pressed=true]');slider($('#speed'),'button[aria-pressed=true]');slider($('#ptabs'),'button[aria-pressed=true]');slider($('#rtabs'),'button[aria-pressed=true]');slider($('#nav'),'a[aria-current=page]');
 }
 </script>
