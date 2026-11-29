@@ -1,12 +1,15 @@
-const { readFileSync } = require('node:fs');
-const { join } = require('node:path');
+const { existsSync, readFileSync } = require('node:fs');
+const { join, resolve } = require('node:path');
 const { gunzipSync } = require('node:zlib');
 const { createAnalyzer } = require('../lib/jagakali_analyzer');
 
 let cachedAnalyzer = null;
 function getAnalyzer() {
   if (!cachedAnalyzer) {
-    const raw = readFileSync(join(process.cwd(), 'lib', 'model_runtime.json.gz'));
+    const p1 = resolve(__dirname, '..', 'lib', 'model_runtime.json.gz');
+    const p2 = join(process.cwd(), 'lib', 'model_runtime.json.gz');
+    const file = existsSync(p1) ? p1 : p2;
+    const raw = readFileSync(file);
     const runtime = JSON.parse(gunzipSync(raw).toString('utf-8'));
     cachedAnalyzer = createAnalyzer(runtime);
   }
